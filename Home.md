@@ -1,10 +1,12 @@
-function [newDescs, updatedDescs, deletedDescs] = syncAvailableItems(obj)
+```
+function [newDescs, updatedDescs, deletedDescs, cancelled] = syncAvailableItems(obj, confirmDiscardFcn)
     ffItemRemoteVersions = obj.AnalysisFile.getFFItemRemoteVersionNumbers();
     currentFFItemVersions = table(obj.AvailableItemUUIDs, vertcat(obj.AvailableItems.VersionStr), 'VariableNames', {'FFItemId', 'Version'});
 
     newDescs = strings(0,1);
     updatedDescs = strings(0,1);
     deletedDescs = strings(0,1);
+    cancelled = false;
 
     tmpAvailableItems = obj.AvailableItems;
     isUpdated = false;
@@ -21,7 +23,18 @@ function [newDescs, updatedDescs, deletedDescs] = syncAvailableItems(obj)
             [isUpdate, updateIndex] = ismember(currentFFItemVersions.FFItemId, newFFItemIds);
 
             % Describe the changes while the old items are still available
-            updatedDescs = describeChanges(tmpAvailableItems(isUpdate), updatedFFItems(updateIndex(isUpdate)));
+            oldItems = tmpAvailableItems(isUpdate);
+            updatedDescs = describeChanges(oldItems, updatedFFItems(updateIndex(isUpdate)));
+
+            % Updating discards any unsaved local changes, so check with the user first.
+            hasLocalChanges = [oldItems.HasUnsavedChanges]; % <-- swap for the real property
+            if(any(hasLocalChanges))
+                if(~confirmDiscardFcn(updatedDescs(hasLocalChanges)))
+                    cancelled = true;
+                    updatedDescs = strings(0,1);
+                    return
+                end
+            end
 
             tmpAvailableItems(isUpdate) = deal(updatedFFItems(updateIndex(isUpdate)));
 
@@ -84,77 +97,58 @@ function [newDescs, updatedDescs, deletedDescs] = syncAvailableItems(obj)
     end
 end
 
+```
 
-function updatedDescs = syncAvailableFigureLists(obj)
-    figureListRemoteVersions = obj.AnalysisFile.getFigureListRemoteVersionNumbers();
-    currentFigureListVersions = table(vertcat(obj.AvailableFigureLists.FigureListId), vertcat(obj.AvailableFigureLists.Version), 'VariableNames', {'FigureListId', 'Version'});
+```
+function changes = getRemoteUpdates(obj, confirmDiscardFcn)
+    arguments
+        obj
+        confirmDiscardFcn (1,1) function_handle = @(~) true
+    end
 
-    updatedDescs = strings(0,1);
-    isUpdated = false;
-    tmpFigLists = obj.AvailableFigureLists;
+    changes = struct("NewItems", strings(0,1), "UpdatedItems", strings(0,1), ...
+        "DeletedItems", strings(0,1), "UpdatedFigureLists", strings(0,1), "Cancelled", false);
 
-    if(~isempty(currentFigureListVersions) && ~isempty(figureListRemoteVersions))
-        [~, remoteChangesIdx] = setdiff(figureListRemoteVersions, currentFigureListVersions, 'rows');
+    [changes.NewItems, changes.UpdatedItems, changes.DeletedItems, changes.Cancelled] = ...
+        obj.syncAvailableItems(confirmDiscardFcn);
 
-        if(any(remoteChangesIdx))
-            isUpdated = true;
-            updatedFigListIds = figureListRemoteVersions.FigureListId(remoteChangesIdx);
-            updatedFigLists = obj.AnalysisFile.getLatestFigureLists("FigureListId", updatedFigListIds);
-
-            [isUpdate, updateIndex] = ismember(currentFigureListVersions.FigureListId, updatedFigListIds);
-
-            % Describe the changes while the old lists are still available
-            oldLists = tmpFigLists(isUpdate);
-            newLists = updatedFigLists(updateIndex(isUpdate));
-            updatedDescs = strings(numel(oldLists), 1);
-            for k = 1:numel(oldLists)
-                updatedDescs(k) = string(oldLists(k).FigureListId) + " (" + string(oldLists(k).Version) + " -> " + string(newLists(k).Version) + ")";
-            end
-
-            tmpFigLists(isUpdate) = deal(updatedFigLists(updateIndex(isUpdate)));
-        end
-
-        % Update the lists.
-        if(isUpdated)
-            obj.setAvailableFigureLists(tmpFigLists);
-
-            % Force an update on the FigureListController (see your existing comment)
-            obj.notify('FigureListChanged', Freeform.EventData.FigureListEventData(updatedFigListIds));
-        end
+    % Figure lists depend on the items, so don't touch them if the user backed out.
+    if(~changes.Cancelled)
+        changes.UpdatedFigureLists = obj.syncAvailableFigureLists();
     end
 end
+```
 
+```
+function refresh(obj)
+    changes = obj.FFModel.getRemoteUpdates(@obj.confirmDiscardLocalChanges);
+    if(~changes.Cancelled)
+        obj.showRemoteUpdates(changes);
+    end
+end
+```
 
-
-%% Member showRemoteUpdates (Private)
-% Description: Popup listing what changed in the remote FAF on refresh.
+```
+%% Member confirmDiscardLocalChanges (Private)
+% Description: Asks the user whether to discard unsaved local changes that a
+% remote update would overwrite.
 %
 % Inputs:
-%   changes: struct of string arrays returned by FFModel.getRemoteUpdates
+%   descs: string array describing the affected items
 %
-function showRemoteUpdates(~, changes)
-    lines = [
-        formatSection("New items", changes.NewItems)
-        formatSection("Updated items", changes.UpdatedItems)
-        formatSection("Deleted items", changes.DeletedItems)
-        formatSection("Updated figure lists", changes.UpdatedFigureLists)];
-
-    if(isempty(lines))
-        lines = "No remote changes found.";
+% Returns:
+%   proceed: true if the user chose to proceed
+%
+function proceed = confirmDiscardLocalChanges(~, descs)
+    MAX_SHOWN = 15;
+    lines = ["The following items have unsaved local changes that will be discarded by the remote update:"; ""; ...
+        "    " + descs(1:min(end, MAX_SHOWN))];
+    if(numel(descs) > MAX_SHOWN)
+        lines(end+1,1) = "    ... and " + (numel(descs) - MAX_SHOWN) + " more";
     end
 
-    msgbox(lines, "Refresh", "help", struct("WindowStyle", "modal", "Interpreter", "none"));
-
-    function out = formatSection(heading, labels) %helper func
-        MAX_SHOWN = 15;
-        out = strings(0,1);
-        if(isempty(labels))
-            return
-        end
-        out = [heading + " (" + numel(labels) + "):"; "    " + labels(1:min(end, MAX_SHOWN))];
-        if(numel(labels) > MAX_SHOWN)
-            out(end+1,1) = "    ... and " + (numel(labels) - MAX_SHOWN) + " more";
-        end
-        out(end+1,1) = "";
-    end
+    choice = questdlg(cellstr(lines), "Discard local changes?", "Proceed", "Cancel", ...
+        struct("Default", "Cancel", "Interpreter", "none"));
+    proceed = strcmp(choice, "Proceed");
 end
+```
