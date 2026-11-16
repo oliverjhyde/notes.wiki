@@ -1,52 +1,18 @@
-'''
-classdef JsHost < handle
-    properties (SetAccess = private)
-        Html
-        Ready = false
-    end
-    methods
-        function obj = JsHost(fig)
-            obj.Html = uihtml(fig, 'Position', [0 0 1 1], 'Tag', 'JsHostBridge', ...
-                'HTMLSource', JsHost.page(), ...
-                'HTMLEventReceivedFcn', @(~,e) obj.onEvent(e));
-            tic
-            while ~obj.Ready && toc < 5
-                pause(0.05);
-            end
-        end
-        function executeJS(obj, js)
-            sendEventToHTMLSource(obj.Html, 'exec', char(js));
-        end
-        function setMinSize(~, ~)
-            % Not possible without a window object; intentionally a no-op.
-        end
-        function delete(obj)
-            if ~isempty(obj.Html) && isvalid(obj.Html)
-                delete(obj.Html)
-            end
-        end
-    end
-    methods (Access = private)
-        function onEvent(obj, e)
-            switch e.HTMLEventName
-                case 'probe'
-                    obj.Ready = true;
-                    fprintf('JsHost probe: %s\n', string(e.HTMLEventData));
-                case 'error'
-                    warning('JsHost:js', 'JS error: %s', string(e.HTMLEventData));
-            end
-        end
-    end
-    methods (Static, Access = private)
-        function s = page()
-            s = ['<html><body><script>' ...
-                'function setup(c){' ...
-                'c.addEventListener("exec",function(e){' ...
-                'try{window.parent.eval(e.Data);}catch(err){c.sendEventToMATLAB("error",String(err));}});' ...
-                'try{c.sendEventToMATLAB("probe","OK: "+window.parent.document.title);}' ...
-                'catch(err){c.sendEventToMATLAB("probe","BLOCKED: "+String(err));}' ...
-                '}</script></body></html>'];
-        end
-    end
-end
-'''
+Tools.UI.drawnowProperly();
+figPx  = getpixelposition(fig);
+parPx  = getpixelposition(ax(i).Parent, true);
+pixPos = getpixelposition(ax(i), true);
+fprintf('fig   : Units=%s Pos=[%s] px=[%s]\n', fig.Units, num2str(fig.Position), num2str(figPx));
+fprintf('parent: %s px=[%s]\n', class(ax(i).Parent), num2str(parPx));
+fprintf('ax    : Pos=[%s] Inner=[%s] Outer=[%s]\n', num2str(ax(i).Position), ...
+    num2str(ax(i).InnerPosition), num2str(ax(i).OuterPosition));
+fprintf('ax.Position .* parent px = [%s], pixPos = [%s]\n', ...
+    num2str(ax(i).Position .* parPx([3 4 3 4])), num2str(pixPos));
+
+% Nudge test: force a re-layout by resizing the figure and back
+pos0 = fig.Position;
+fig.Position(3:4) = pos0(3:4) * 1.01;
+drawnow;
+fig.Position = pos0;
+Tools.UI.drawnowProperly();
+fprintf('after nudge: pixPos = [%s]\n', num2str(getpixelposition(ax(i), true)));
